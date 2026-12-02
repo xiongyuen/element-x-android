@@ -1,0 +1,60 @@
+name: Build Element X APK
+run-name: Element X v26.11.1 (Firebase)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Firebase Android configuration
+        env:
+          FIREBASE_CONFIG: ${{ secrets.ELEMENTX_FIREBASE_ANDROID_JSON }}
+        run: |
+          test -n "$FIREBASE_CONFIG"
+          printf '%s' "$FIREBASE_CONFIG" > app/google-services.json
+          chmod 600 app/google-services.json
+      - name: Build Gplay Release
+        run: ./gradlew --no-daemon :app:assembleGplayRelease -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=2
+      - name: Verify APK identity, signing and Firebase resources
+        run: |
+          sdk="${ANDROID_HOME:?}/build-tools"
+          aapt2=$(find "$sdk" -type f -name aapt2 | sort -V | tail -1)
+          apksigner="$(dirname "$aapt2")/apksigner"
+          apk=app/build/outputs/apk/gplay/release/app-gplay-universal-release.apk
+          test -s "$apk"
+          "$apksigner" verify "$apk"
+          "$aapt2" dump resources "$apk" > "$RUNNER_TEMP/element-resources.txt"
+          "$aapt2" dump badging "$apk" > "$RUNNER_TEMP/element-badging.txt"
+          python3 - <<'VERIFY'
+          import json, os, re
+          from pathlib import Path
+          conf=json.loads(Path('app/google-services.json').read_text())
+          pkg='io.element.android.x'
+          client=next(c for c in conf['client'] if c['client_info']['android_client_info']['package_name']==pkg)
+          info=conf['project_info']
+          root=Path(os.environ['RUNNER_TEMP'])
+          badging=(root/'element-badging.txt').read_text()
+          if not re.search(r"^package: name='io\.element\.android\.x'.*versionName='26\.11\.1'", badging, re.M):
+              raise SystemExit('Unexpected APK package/version')
+          dump=(root/'element-resources.txt').read_text()
+          for key,value in {'gcm_defaultSenderId':info['project_number'],'google_app_id':client['client_info']['mobilesdk_app_id'],'project_id':info['project_id'],'google_api_key':client['api_key'][0]['current_key']}.items():
+              vals=re.findall(r'(?m)^\s*resource [^\n]*\bstring/'+key+r'(?=\s|$)[^\n]*\n((?:(?![ \t]*resource )[\s\S])*?)(?=^[ \t]*resource |\Z)',dump)
+              if not any(re.search(r'(?<![A-Za-z0-9_-])'+re.escape(value)+r'(?![A-Za-z0-9_-])',s) for s in vals):
+                  raise SystemExit(f'Firebase resource mismatch: {key}')
+          print('Verified Android package, version, and all four Firebase resources.')
+          VERIFY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: element-x-v26.11.1-gplay-universal
+          path: app/build/outputs/apk/gplay/release/app-gplay-universal-release.apk
+          if-no-files-found: error
