@@ -23,13 +23,29 @@ jobs:
           test -n "$FIREBASE_CONFIG"
           printf '%s' "$FIREBASE_CONFIG" > app/google-services.json
           chmod 600 app/google-services.json
+          python3 - <<'PREFLIGHT'
+          import json
+          from pathlib import Path
+          cfg = json.loads(Path('app/google-services.json').read_text())
+          pkg = 'io.element.android.x'
+          clients = [c for c in cfg.get('client', []) if c['client_info']['android_client_info']['package_name'] == pkg]
+          if len(clients) != 1 or not all([cfg['project_info'].get('project_id'), cfg['project_info'].get('project_number'), clients[0]['client_info'].get('mobilesdk_app_id'), any(k.get('current_key') for k in clients[0].get('api_key', []))]):
+              raise SystemExit('Firebase Android configuration does not match the release package')
+          print('Firebase configuration matches the release package.')
+          PREFLIGHT
+      - name: Check required Android SDK
+        run: |
+          sdk="${ANDROID_HOME:?}"
+          if [[ ! -f "$sdk/platforms/android-37.0/android.jar" && ! -f "$sdk/platforms/android-37/android.jar" ]] || [[ ! -x "$sdk/build-tools/37.0.0/aapt2" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;37.0.0"
+          fi
       - name: Build Gplay Release
-        run: ./gradlew --no-daemon :app:assembleGplayRelease -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=2
+        run: ./gradlew --no-daemon :app:assembleGplayRelease -Dorg.gradle.parallel=false -Dorg.gradle.workers.max=1
       - name: Verify APK identity, signing and Firebase resources
         run: |
-          sdk="${ANDROID_HOME:?}/build-tools"
-          aapt2=$(find "$sdk" -type f -name aapt2 | sort -V | tail -1)
-          apksigner="$(dirname "$aapt2")/apksigner"
+          tools="${ANDROID_HOME:?}/build-tools/37.0.0"
+          aapt2="$tools/aapt2"
+          apksigner="$tools/apksigner"
           apk=app/build/outputs/apk/gplay/release/app-gplay-universal-release.apk
           test -s "$apk"
           "$apksigner" verify "$apk"

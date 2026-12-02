@@ -8,6 +8,7 @@
 
 package io.element.android.libraries.pushproviders.firebase
 
+import android.content.Intent
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.google.firebase.messaging.RemoteMessage.PRIORITY_HIGH
@@ -43,6 +44,15 @@ class VectorFirebaseMessagingService : FirebaseMessagingService() {
         coroutineScope.launch {
             firebaseNewInstallationIdHandler.handle(installationId)
         }
+    }
+
+    override fun handleIntent(intent: Intent) {
+        // Workaround for Firebase SDK bug (google/firebase-android-sdk#8281):
+        // AnalyticsConnector is absent in builds without firebase-analytics, and
+        // MessagingAnalytics.logToScion() crashes with NoClassDefFoundError when the
+        // "google.c.a.e" extra is present. Stripping it prevents the crash.
+        intent.removeExtra("google.c.a.e")
+        super.handleIntent(intent)
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
